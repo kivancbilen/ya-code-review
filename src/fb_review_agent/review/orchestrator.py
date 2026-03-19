@@ -53,6 +53,46 @@ def _reconstruct_file_diff(f: FileDiff) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _truncate_file_diff(f: FileDiff, max_chars: int) -> FileDiff:
+    """Truncate a single file's hunks so its reconstructed diff fits under max_chars.
+
+    Keeps as many complete hunks as possible, then truncates the last one if needed.
+    """
+    from copy import deepcopy
+    from fb_review_agent.review.diff_parser import DiffHunk
+
+    # Header size (diff --git, ---, +++ lines)
+    header_size = len(f"diff --git a/{f.source_file} b/{f.target_file}\n--- a/{f.source_file}\n+++ b/{f.target_file}\n")
+    budget = max_chars - header_size - 200  # 200 char buffer for safety
+
+    kept_hunks = []
+    used = 0
+    for hunk in f.hunks:
+        hunk_header = f"@@ -{hunk.source_start},{hunk.source_length} +{hunk.target_start},{hunk.target_length} @@\n"
+        hunk_size = len(hunk_header) + len(hunk.content)
+
+        if used + hunk_size <= budget:
+            kept_hunks.append(hunk)
+            used += hunk_size
+        else:
+            # Truncate this hunk's content to fit remaining budget
+            remaining = budget - used - len(hunk_header)
+            if remaining > 200:
+                truncated_content = hunk.content[:remaining] + "\n... [truncated — file too large for single review pass]\n"
+                kept_hunks.append(DiffHunk(
+                    source_start=hunk.source_start,
+                    source_length=hunk.source_length,
+                    target_start=hunk.target_start,
+                    target_length=hunk.target_length,
+                    content=truncated_content,
+                ))
+            break
+
+    truncated = deepcopy(f)
+    truncated.hunks = kept_hunks
+    return truncated
+
+
 def _chunk_files(files: list[FileDiff], max_chars: int) -> list[list[FileDiff]]:
     """Split files into chunks where each chunk's reconstructed diff fits under max_chars."""
     chunks: list[list[FileDiff]] = []
@@ -68,7 +108,9 @@ def _chunk_files(files: list[FileDiff], max_chars: int) -> list[list[FileDiff]]:
                 chunks.append(current_chunk)
                 current_chunk = []
                 current_size = 0
-            chunks.append([f])
+            # Truncate the oversized file to fit within max_chars
+            truncated = _truncate_file_diff(f, max_chars)
+            chunks.append([truncated])
             continue
 
         if current_size + file_size > max_chars and current_chunk:
@@ -362,6 +404,9 @@ def review_diff(
     return _maybe_calibrate(merged, diff_text, config, repo_root)
 
 
+MAX_USER_MESSAGE_CHARS = 600_000  # ~150K tokens; keeps request well under API limit
+
+
 def _review_chunk(
     files: list[FileDiff],
     diff_text: str,
@@ -373,6 +418,11 @@ def _review_chunk(
     known_patterns: str = "",
 ) -> ReviewResult:
     """Review a single chunk of files."""
+    # Truncate diff if the user message would exceed the API limit
+    if len(diff_text) > MAX_USER_MESSAGE_CHARS:
+        console.print(f"  [yellow]Warning: diff chunk ({len(diff_text):,} chars) exceeds limit, truncating to {MAX_USER_MESSAGE_CHARS:,} chars[/yellow]")
+        diff_text = diff_text[:MAX_USER_MESSAGE_CHARS] + "\n\n... [truncated — diff too large for single API call]\n"
+
     user_message = template.build_user_message(diff=diff_text, known_patterns=known_patterns)
 
     raw_response = run_agent_loop(

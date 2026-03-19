@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 import anthropic
 
+from fb_review_agent.agent.llm_adapter import create_message_simple_openai
 from fb_review_agent.config import Config
 from fb_review_agent.review.finding import Finding, Severity
 
@@ -137,20 +138,29 @@ def calibrate_findings(
             category=f.category,
         ))
 
-    client = anthropic.Anthropic(api_key=config.get_api_key())
     user_message = _build_calibration_message(findings, diff_text)
 
-    response = client.messages.create(
-        model=config.calibration_model,
-        max_tokens=4096,
-        system=CALIBRATION_SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": user_message}],
-    )
-
-    response_text = ""
-    for block in response.content:
-        if block.type == "text":
-            response_text += block.text
+    if config.provider == "ollama":
+        effective_model = config.ollama_model
+        response_text = create_message_simple_openai(
+            model=effective_model,
+            max_tokens=4096,
+            system_prompt=CALIBRATION_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": user_message}],
+            base_url=config.ollama_base_url,
+        )
+    else:
+        client = anthropic.Anthropic(api_key=config.get_api_key())
+        response = client.messages.create(
+            model=config.calibration_model,
+            max_tokens=4096,
+            system=CALIBRATION_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": user_message}],
+        )
+        response_text = ""
+        for block in response.content:
+            if block.type == "text":
+                response_text += block.text
 
     adjustments = _parse_calibration_response(response_text)
 

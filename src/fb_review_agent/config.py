@@ -13,12 +13,24 @@ class Config(BaseSettings):
     max_context_tokens: int = 180_000
     chunk_size: int = 30_000  # max chars of diff per review chunk
 
+    # LLM provider: "anthropic" or "ollama"
+    provider: str = "anthropic"
+    ollama_base_url: str = "http://localhost:11434/v1"
+    ollama_model: str = "qwen3:14b"
+
     # F3: Review memory
     memory_path: str = ""  # default: ~/.fb-review/memory.json
 
     # F4: Auto-severity calibration
     calibration_enabled: bool = True
     calibration_model: str = "claude-haiku-4-5-20251001"
+
+    @property
+    def effective_model(self) -> str:
+        """Return the model name for the active provider."""
+        if self.provider == "ollama":
+            return self.ollama_model
+        return self.model
 
     def get_api_key(self) -> str:
         import os

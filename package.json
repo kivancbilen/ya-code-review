@@ -1,6 +1,6 @@
 {
   "name": "ya-code-review",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Semi-formal reasoning code review agent with MCP support — powered by Claude",
   "keywords": [
     "code-review",
@@ -25,6 +25,8 @@
   "files": [
     "bin/",
     "src/",
+    "!src/**/__pycache__/",
+    "!src/**/*.pyc",
     "templates/",
     "pyproject.toml",
     "README.md"

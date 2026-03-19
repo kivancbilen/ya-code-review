@@ -90,12 +90,17 @@ def _run_coverage_if_requested(coverage: bool, diff_text: str, repo_root: str, o
 @click.group()
 @click.option("--model", default=None, help="Override model (default: claude-opus-4-6)")
 @click.option("--max-turns", default=None, type=int, help="Max agent turns (default: 40)")
+@click.option("--provider", default=None, type=click.Choice(["anthropic", "ollama"]), help="LLM provider (default: anthropic)")
 @click.pass_context
-def cli(ctx: click.Context, model: str | None, max_turns: int | None) -> None:
+def cli(ctx: click.Context, model: str | None, max_turns: int | None, provider: str | None) -> None:
     """fb-review — Semi-formal reasoning code review agent."""
     config = Config()
+    if provider:
+        config.provider = provider
     if model:
         config.model = model
+        if config.provider == "ollama":
+            config.ollama_model = model
     if max_turns:
         config.max_turns = max_turns
     ctx.ensure_object(dict)
@@ -123,7 +128,7 @@ def review(diff_ref: str, output_format: str, verbose: bool, repo: str, coverage
     repo_root = git.get_repo_root(repo)
 
     console.print(f"[bold]Reviewing diff: {diff_ref}[/bold]")
-    console.print(f"[dim]Model: {config.model} | Max turns: {config.max_turns}[/dim]\n")
+    console.print(f"[dim]Model: {config.effective_model} | Max turns: {config.max_turns}[/dim]\n")
 
     try:
         diff_text = git.get_diff(diff_ref, cwd=repo_root)
@@ -173,7 +178,7 @@ def pr(pr_number: int, comment: bool, output_format: str, verbose: bool, repo: s
 
     console.print(f"[bold]Reviewing PR #{pr_number}: {pr_info['title']}[/bold]")
     console.print(f"[dim]{pr_info['baseRefName']} ← {pr_info['headRefName']}[/dim]")
-    console.print(f"[dim]Model: {config.model} | Max turns: {config.max_turns}[/dim]\n")
+    console.print(f"[dim]Model: {config.effective_model} | Max turns: {config.max_turns}[/dim]\n")
 
     try:
         diff_text = github.get_pr_diff(pr_number, cwd=repo_root)
@@ -220,7 +225,7 @@ def sandbox(sandbox_id: int, output_format: str, verbose: bool, repo: str, cover
     config: Config = click.get_current_context().obj["config"]
 
     console.print(f"[bold]Reviewing Everest sandbox {sandbox_id}[/bold]")
-    console.print(f"[dim]Model: {config.model} | Max turns: {config.max_turns}[/dim]\n")
+    console.print(f"[dim]Model: {config.effective_model} | Max turns: {config.max_turns}[/dim]\n")
 
     console.print(f"[dim]Running evsts sandbox diff {sandbox_id}...[/dim]")
     try:
@@ -271,7 +276,7 @@ def ev_diff(output_format: str, verbose: bool, sandbox: str, coverage: bool) -> 
 
     console.print(f"[bold]Reviewing Everest sandbox diff[/bold]")
     console.print(f"[dim]Sandbox: {sandbox_root}[/dim]")
-    console.print(f"[dim]Model: {config.model} | Max turns: {config.max_turns}[/dim]\n")
+    console.print(f"[dim]Model: {config.effective_model} | Max turns: {config.max_turns}[/dim]\n")
 
     console.print("[dim]Running ev-cli diff full...[/dim]")
     try:
@@ -503,7 +508,7 @@ def fault_localize(description: str, diff_ref: str | None, output_format: str, v
     console.print(f"[bold]Fault localization: {description[:80]}{'...' if len(description) > 80 else ''}[/bold]")
     if diff_ref:
         console.print(f"[dim]Limiting to changes in: {diff_ref}[/dim]")
-    console.print(f"[dim]Model: {config.model} | Max turns: {config.max_turns}[/dim]\n")
+    console.print(f"[dim]Model: {config.effective_model} | Max turns: {config.max_turns}[/dim]\n")
 
     result = run_fault_localization(
         bug_description=description,
@@ -679,7 +684,7 @@ def patch_equiv(
         console.print("[yellow]Patch B is empty.[/yellow]")
         sys.exit(1)
 
-    console.print(f"[dim]Model: {config.model} | Max turns: {config.max_turns}[/dim]\n")
+    console.print(f"[dim]Model: {config.effective_model} | Max turns: {config.max_turns}[/dim]\n")
 
     result = run_patch_equivalence(
         patch_a=patch_a_text,

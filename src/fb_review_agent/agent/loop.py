@@ -7,6 +7,7 @@ from typing import Callable
 import anthropic
 
 from fb_review_agent.agent.context import MessageHistory
+from fb_review_agent.agent.llm_adapter import create_message_openai
 from fb_review_agent.agent.tools import TOOL_DEFINITIONS, dispatch_tool
 from fb_review_agent.config import Config
 
@@ -29,21 +30,37 @@ def run_agent_loop(
 
     Returns the final assistant text content.
     """
-    client = anthropic.Anthropic(api_key=config.get_api_key())
+    use_ollama = config.provider == "ollama"
+    if not use_ollama:
+        client = anthropic.Anthropic(api_key=config.get_api_key())
+
     history = MessageHistory(max_tokens=config.max_context_tokens)
     history.add({"role": "user", "content": user_message})
 
     effective_tools = tools if tools is not None else TOOL_DEFINITIONS
-    effective_model = model_override or config.model
+    if use_ollama:
+        effective_model = model_override or config.ollama_model
+    else:
+        effective_model = model_override or config.model
 
     for turn in range(config.max_turns):
-        response = client.messages.create(
-            model=effective_model,
-            max_tokens=16_384,
-            system=system_prompt,
-            tools=effective_tools,
-            messages=history.get_messages(),
-        )
+        if use_ollama:
+            response = create_message_openai(
+                model=effective_model,
+                max_tokens=16_384,
+                system_prompt=system_prompt,
+                tools=effective_tools,
+                messages=history.get_messages(),
+                base_url=config.ollama_base_url,
+            )
+        else:
+            response = client.messages.create(
+                model=effective_model,
+                max_tokens=16_384,
+                system=system_prompt,
+                tools=effective_tools,
+                messages=history.get_messages(),
+            )
 
         # Build the assistant message from response content
         assistant_content = []
