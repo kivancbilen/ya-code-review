@@ -25,6 +25,10 @@ class Config(BaseSettings):
     calibration_enabled: bool = True
     calibration_model: str = "claude-haiku-4-5-20251001"
 
+    # Parallel chunk processing
+    parallel_chunks: bool = True
+    max_parallel_workers: int = 4
+
     @property
     def effective_model(self) -> str:
         """Return the model name for the active provider."""

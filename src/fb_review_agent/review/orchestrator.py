@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from difflib import SequenceMatcher
 from typing import Callable
 
@@ -344,13 +345,90 @@ def _run_single_pass(
             on_tool_call, known_patterns=known_patterns, pass_context=pass_focus,
         )
 
-    console.print(f"  [dim]{len(chunks)} chunks[/dim]")
+    use_parallel = config.parallel_chunks and len(chunks) > 1
+
+    if use_parallel:
+        return _run_chunks_parallel(
+            chunks, pass_name, template, system_prompt, config, repo_root,
+            on_tool_call, known_patterns, pass_focus,
+        )
+    else:
+        return _run_chunks_sequential(
+            chunks, pass_name, template, system_prompt, config, repo_root,
+            on_tool_call, known_patterns, pass_focus,
+        )
+
+
+def _run_chunks_parallel(
+    chunks: list[list[FileDiff]],
+    pass_name: str,
+    template: CodeReviewTemplate,
+    system_prompt: str,
+    config: Config,
+    repo_root: str,
+    on_tool_call: Callable[[str, dict], None] | None = None,
+    known_patterns: str = "",
+    pass_focus: str = "",
+) -> ReviewResult:
+    """Run chunks concurrently using a thread pool."""
+    num_chunks = len(chunks)
+    max_workers = min(config.max_parallel_workers, num_chunks)
+    console.print(f"  [dim]{num_chunks} chunks (parallel, {max_workers} workers)[/dim]")
+
+    # Pre-build chunk diffs and log file names
+    chunk_diffs: list[str] = []
+    for i, chunk in enumerate(chunks):
+        chunk_files = [f.path for f in chunk]
+        console.print(f"    [dim]Chunk {i + 1}/{num_chunks}: {', '.join(chunk_files[:3])}{'...' if len(chunk_files) > 3 else ''}[/dim]")
+        chunk_diffs.append("\n".join(_reconstruct_file_diff(f) for f in chunk))
+
+    # Submit all chunks to thread pool
+    results: list[ReviewResult | None] = [None] * num_chunks
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        future_to_idx = {}
+        for i, (chunk, chunk_diff) in enumerate(zip(chunks, chunk_diffs)):
+            future = executor.submit(
+                _review_chunk,
+                chunk, chunk_diff, template, system_prompt, config, repo_root,
+                on_tool_call, known_patterns, pass_focus, "",  # no prior_findings in parallel
+            )
+            future_to_idx[future] = i
+
+        for future in as_completed(future_to_idx):
+            idx = future_to_idx[future]
+            try:
+                result = future.result()
+                results[idx] = result
+                console.print(f"    [dim]Chunk {idx + 1}/{num_chunks} done → {len(result.findings)} findings[/dim]")
+            except Exception as e:
+                console.print(f"    [red]Chunk {idx + 1}/{num_chunks} failed: {e}[/red]")
+                results[idx] = ReviewResult(reasoning_log=f"Chunk {idx + 1} failed: {e}")
+
+    # Filter out None (shouldn't happen but be safe)
+    valid_results = [r for r in results if r is not None]
+    return _merge_results(valid_results, pass_labels=[f"{pass_name} chunk {i+1}" for i in range(num_chunks)])
+
+
+def _run_chunks_sequential(
+    chunks: list[list[FileDiff]],
+    pass_name: str,
+    template: CodeReviewTemplate,
+    system_prompt: str,
+    config: Config,
+    repo_root: str,
+    on_tool_call: Callable[[str, dict], None] | None = None,
+    known_patterns: str = "",
+    pass_focus: str = "",
+) -> ReviewResult:
+    """Run chunks sequentially with cross-chunk context passing."""
+    num_chunks = len(chunks)
+    console.print(f"  [dim]{num_chunks} chunks (sequential)[/dim]")
     results = []
     accumulated_findings_summary = ""
 
     for i, chunk in enumerate(chunks):
         chunk_files = [f.path for f in chunk]
-        console.print(f"    [dim]Chunk {i + 1}/{len(chunks)}: {', '.join(chunk_files[:3])}{'...' if len(chunk_files) > 3 else ''}[/dim]")
+        console.print(f"    [dim]Chunk {i + 1}/{num_chunks}: {', '.join(chunk_files[:3])}{'...' if len(chunk_files) > 3 else ''}[/dim]")
 
         chunk_diff = "\n".join(_reconstruct_file_diff(f) for f in chunk)
         result = _review_chunk(
@@ -375,7 +453,7 @@ def _run_single_pass(
                 + "\n".join(lines)
             )
 
-    return _merge_results(results, pass_labels=[f"{pass_name} chunk {i+1}" for i in range(len(chunks))])
+    return _merge_results(results, pass_labels=[f"{pass_name} chunk {i+1}" for i in range(num_chunks)])
 
 
 # --- Main entry point ---

@@ -93,8 +93,9 @@ def _run_coverage_if_requested(coverage: bool, diff_text: str, repo_root: str, o
 @click.option("--model", default=None, help="Override model (default: claude-opus-4-6)")
 @click.option("--max-turns", default=None, type=int, help="Max agent turns (default: 40)")
 @click.option("--provider", default=None, type=click.Choice(["anthropic", "ollama"]), help="LLM provider (default: anthropic)")
+@click.option("--sequential", is_flag=True, help="Disable parallel chunk processing (enables cross-chunk context)")
 @click.pass_context
-def cli(ctx: click.Context, model: str | None, max_turns: int | None, provider: str | None) -> None:
+def cli(ctx: click.Context, model: str | None, max_turns: int | None, provider: str | None, sequential: bool) -> None:
     """fb-review — Semi-formal reasoning code review agent."""
     config = Config()
     if provider:
@@ -105,6 +106,8 @@ def cli(ctx: click.Context, model: str | None, max_turns: int | None, provider: 
             config.ollama_model = model
     if max_turns:
         config.max_turns = max_turns
+    if sequential:
+        config.parallel_chunks = False
     ctx.ensure_object(dict)
     ctx.obj["config"] = config
 
