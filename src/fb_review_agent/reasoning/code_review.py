@@ -30,9 +30,9 @@ class CodeReviewTemplate:
     def build_system_prompt(self) -> str:
         return _load_template("system_prompt.md")
 
-    def build_user_message(self, *, diff: str, known_patterns: str = "", **kwargs: str) -> str:
+    def build_user_message(self, *, diff: str, known_patterns: str = "", pass_context: str = "", prior_findings: str = "", **kwargs: str) -> str:
         template = _load_template("code_review.md")
-        return template.format(diff=diff, known_patterns=known_patterns, **kwargs)
+        return template.format(diff=diff, known_patterns=known_patterns, pass_context=pass_context, prior_findings=prior_findings, **kwargs)
 
     def parse_response(self, response: str) -> dict:
         """Extract the JSON findings block from the agent's response.

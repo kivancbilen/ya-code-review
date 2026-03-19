@@ -22,11 +22,54 @@ from fb_review_agent.review.finding import (
 
 console = Console(stderr=True)
 
-# Three pass sizes: fine, medium, coarse
+# Three pass sizes: fine, medium, coarse — each with a distinct focus directive
 PASS_CONFIGS = [
-    {"name": "fine",   "chunk_chars": 20_000,  "label": "Deep line-level analysis"},
-    {"name": "medium", "chunk_chars": 50_000,  "label": "Cross-file pattern detection"},
-    {"name": "coarse", "chunk_chars": 200_000, "label": "Architectural overview"},
+    {
+        "name": "fine",
+        "chunk_chars": 20_000,
+        "label": "Deep line-level analysis",
+        "focus": (
+            "## Pass Focus: Line-Level Correctness\n\n"
+            "This pass focuses on **fine-grained, line-level bugs**. Prioritize:\n"
+            "- Off-by-one errors, fencepost problems\n"
+            "- Null/undefined/None handling gaps\n"
+            "- Type coercion surprises (falsy values, implicit casts)\n"
+            "- Missing error handling on individual operations\n"
+            "- Incorrect operator precedence or boolean logic\n"
+            "- Resource leaks (unclosed handles, missing cleanup)\n\n"
+            "Do NOT spend time on architectural concerns or cross-file patterns in this pass."
+        ),
+    },
+    {
+        "name": "medium",
+        "chunk_chars": 50_000,
+        "label": "Cross-file pattern detection",
+        "focus": (
+            "## Pass Focus: Cross-File Patterns & API Contracts\n\n"
+            "This pass focuses on **interactions between files and modules**. Prioritize:\n"
+            "- API contract consistency (caller expectations vs callee behavior)\n"
+            "- Error propagation across module boundaries\n"
+            "- Inconsistent handling of the same data type across files\n"
+            "- Missing validation at trust boundaries\n"
+            "- Shared state mutations with incomplete synchronization\n\n"
+            "Do NOT report line-level typos or stylistic issues in this pass."
+        ),
+    },
+    {
+        "name": "coarse",
+        "chunk_chars": 200_000,
+        "label": "Architectural overview",
+        "focus": (
+            "## Pass Focus: Architectural Concerns\n\n"
+            "This pass focuses on **high-level design issues**. Prioritize:\n"
+            "- Missing abstractions or premature abstractions\n"
+            "- Inconsistent patterns across the codebase\n"
+            "- Layering violations (wrong dependency direction)\n"
+            "- Missing extensibility points that the change should have introduced\n"
+            "- Systemic error handling strategy gaps\n\n"
+            "Do NOT report individual line-level bugs in this pass."
+        ),
+    },
 ]
 
 
@@ -289,25 +332,48 @@ def _run_single_pass(
     repo_root: str,
     on_tool_call: Callable[[str, dict], None] | None = None,
     known_patterns: str = "",
+    pass_focus: str = "",
 ) -> ReviewResult:
     """Run a single review pass at a given chunk size."""
     chunks = _chunk_files(files, chunk_chars)
 
     if len(chunks) == 1:
         console.print(f"  [dim]1 chunk (full diff)[/dim]")
-        return _review_chunk(chunks[0], diff_text, template, system_prompt, config, repo_root, on_tool_call, known_patterns=known_patterns)
+        return _review_chunk(
+            chunks[0], diff_text, template, system_prompt, config, repo_root,
+            on_tool_call, known_patterns=known_patterns, pass_context=pass_focus,
+        )
 
     console.print(f"  [dim]{len(chunks)} chunks[/dim]")
     results = []
+    accumulated_findings_summary = ""
+
     for i, chunk in enumerate(chunks):
         chunk_files = [f.path for f in chunk]
         console.print(f"    [dim]Chunk {i + 1}/{len(chunks)}: {', '.join(chunk_files[:3])}{'...' if len(chunk_files) > 3 else ''}[/dim]")
 
         chunk_diff = "\n".join(_reconstruct_file_diff(f) for f in chunk)
-        result = _review_chunk(chunk, chunk_diff, template, system_prompt, config, repo_root, on_tool_call, known_patterns=known_patterns)
+        result = _review_chunk(
+            chunk, chunk_diff, template, system_prompt, config, repo_root,
+            on_tool_call, known_patterns=known_patterns, pass_context=pass_focus,
+            prior_findings=accumulated_findings_summary,
+        )
         results.append(result)
 
         console.print(f"    [dim]→ {len(result.findings)} findings[/dim]")
+
+        # Build lightweight summary for the next chunk
+        if result.findings:
+            lines = []
+            for f in result.findings:
+                lines.append(f"- [{f.severity.value}] {f.title} ({f.file}:{f.line_start})")
+            accumulated_findings_summary = (
+                "## Prior Chunk Findings\n\n"
+                "The following issues were found in earlier chunks of this same review pass. "
+                "Be aware of these when analyzing the current chunk — they provide context but "
+                "do NOT re-report them unless you find additional evidence:\n\n"
+                + "\n".join(lines)
+            )
 
     return _merge_results(results, pass_labels=[f"{pass_name} chunk {i+1}" for i in range(len(chunks))])
 
@@ -372,6 +438,7 @@ def review_diff(
             passes_to_run[0]["name"], passes_to_run[0]["label"],
             template, system_prompt, config, repo_root, on_tool_call,
             known_patterns=known_patterns_text,
+            pass_focus=passes_to_run[0].get("focus", ""),
         )
         return _maybe_calibrate(result, diff_text, config, repo_root)
 
@@ -386,6 +453,7 @@ def review_diff(
             pc["name"], pc["label"],
             template, system_prompt, config, repo_root, on_tool_call,
             known_patterns=known_patterns_text,
+            pass_focus=pc.get("focus", ""),
         )
         pass_results.append(result)
         pass_labels.append(pc["label"])
@@ -416,6 +484,8 @@ def _review_chunk(
     repo_root: str,
     on_tool_call: Callable[[str, dict], None] | None = None,
     known_patterns: str = "",
+    pass_context: str = "",
+    prior_findings: str = "",
 ) -> ReviewResult:
     """Review a single chunk of files."""
     # Truncate diff if the user message would exceed the API limit
@@ -423,7 +493,12 @@ def _review_chunk(
         console.print(f"  [yellow]Warning: diff chunk ({len(diff_text):,} chars) exceeds limit, truncating to {MAX_USER_MESSAGE_CHARS:,} chars[/yellow]")
         diff_text = diff_text[:MAX_USER_MESSAGE_CHARS] + "\n\n... [truncated — diff too large for single API call]\n"
 
-    user_message = template.build_user_message(diff=diff_text, known_patterns=known_patterns)
+    user_message = template.build_user_message(
+        diff=diff_text,
+        known_patterns=known_patterns,
+        pass_context=pass_context,
+        prior_findings=prior_findings,
+    )
 
     raw_response = run_agent_loop(
         system_prompt=system_prompt,

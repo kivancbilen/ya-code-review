@@ -32,6 +32,8 @@ def _tool_call_callback(name: str, input: dict) -> None:
         detail = input.get("revision", "")
     elif name == "git_blame":
         detail = input.get("path", "")
+    elif name == "read_file_at_revision":
+        detail = f"{input.get('revision', '?')}:{input.get('path', '')}"
     console.print(f"  [dim]→ {name}({detail})[/dim]")
 
 
