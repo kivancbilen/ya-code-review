@@ -285,16 +285,17 @@ def _tool_grep_search(input: dict, repo_root: str) -> str:
     # Prefer git grep when in a git repo (respects .gitignore)
     if _is_git_repo(repo_root):
         args = ["git", "grep", "-n", "--color=never", input["pattern"]]
-        # Add pathspecs for path and include filters
-        pathspecs = []
-        if include:
-            pathspecs.append(include)
+        # Add pathspecs for path and include filters (AND semantics)
         rel_path = os.path.relpath(path, repo_root)
-        if rel_path != ".":
-            pathspecs.append(f"{rel_path}/**" if os.path.isdir(path) else rel_path)
-        if pathspecs:
-            args.append("--")
-            args.extend(pathspecs)
+        has_path = rel_path != "."
+        if include and has_path:
+            # Combine into single pathspec for AND semantics
+            prefix = f"{rel_path}/" if os.path.isdir(path) else ""
+            args.extend(["--", f"{prefix}{include}"])
+        elif include:
+            args.extend(["--", include])
+        elif has_path:
+            args.extend(["--", f"{rel_path}/**" if os.path.isdir(path) else rel_path])
 
         result = subprocess.run(
             args, cwd=repo_root, capture_output=True, text=True, timeout=30

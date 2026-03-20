@@ -8,6 +8,8 @@ You are reviewing the following code changes. Apply the 5-phase semi-formal reas
 
 {known_patterns}
 
+{diff_context}
+
 {pass_context}
 
 {prior_findings}
@@ -20,7 +22,9 @@ Before analyzing the code, understand _why_ this change was made.
 
 **Required actions:**
 
-- Use `git_log` on the diff range to read commit messages
+- Read the **Diff Source** section above for context about this change
+- If a revision range is provided, use `git_log` on that range to read commit messages
+- If this is an Everest sandbox (no git history), infer intent from the change shape
 - If commit messages are unclear, examine the overall shape of the change (files touched, symbols added/removed) to infer intent
 
 Produce intent statements:
@@ -177,4 +181,4 @@ For each surviving finding, produce:
 
 If no issues survive the falsification phase, report an empty findings list and explain why the changes look correct.
 
-**IMPORTANT:** Your response must end with the JSON block above (after `json and before `). All reasoning phases should appear before the JSON.
+**IMPORTANT:** Your response must end with the JSON block above, wrapped in a triple-backtick ```json code fence. All reasoning phases should appear before the JSON.

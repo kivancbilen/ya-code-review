@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Callable
 
@@ -498,11 +498,23 @@ def _run_chunks_sequential(
     num_chunks = len(chunks)
     console.print(f"  [dim]{num_chunks} chunks (sequential)[/dim]")
     results = []
-    accumulated_findings_summary = ""
+    all_prior_findings: list[Finding] = []
 
     for i, chunk in enumerate(chunks):
         chunk_files = [f.path for f in chunk]
         console.print(f"    [dim]Chunk {i + 1}/{num_chunks}: {', '.join(chunk_files[:3])}{'...' if len(chunk_files) > 3 else ''}[/dim]")
+
+        # Build accumulated summary from ALL prior chunks
+        accumulated_findings_summary = ""
+        if all_prior_findings:
+            lines = [f"- [{f.severity.value}] {f.title} ({f.file}:{f.line_start})" for f in all_prior_findings]
+            accumulated_findings_summary = (
+                "## Prior Chunk Findings\n\n"
+                "The following issues were found in earlier chunks of this same review pass. "
+                "Be aware of these when analyzing the current chunk — they provide context but "
+                "do NOT re-report them unless you find additional evidence:\n\n"
+                + "\n".join(lines)
+            )
 
         chunk_diff = "\n".join(_reconstruct_file_diff(f) for f in chunk)
         result = _review_chunk(
@@ -512,21 +524,9 @@ def _run_chunks_sequential(
             diff_context=diff_context_text,
         )
         results.append(result)
+        all_prior_findings.extend(result.findings)
 
         console.print(f"    [dim]→ {len(result.findings)} findings[/dim]")
-
-        # Build lightweight summary for the next chunk
-        if result.findings:
-            lines = []
-            for f in result.findings:
-                lines.append(f"- [{f.severity.value}] {f.title} ({f.file}:{f.line_start})")
-            accumulated_findings_summary = (
-                "## Prior Chunk Findings\n\n"
-                "The following issues were found in earlier chunks of this same review pass. "
-                "Be aware of these when analyzing the current chunk — they provide context but "
-                "do NOT re-report them unless you find additional evidence:\n\n"
-                + "\n".join(lines)
-            )
 
     return _merge_results(results, pass_labels=[f"{pass_name} chunk {i+1}" for i in range(num_chunks)])
 
