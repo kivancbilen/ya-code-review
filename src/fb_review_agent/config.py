@@ -37,6 +37,13 @@ class Config(BaseSettings):
         return self.model
 
     def get_api_key(self) -> str:
+        """Return the API key, checking FB_REVIEW_ANTHROPIC_API_KEY first, then ANTHROPIC_API_KEY.
+
+        ``FB_REVIEW_ANTHROPIC_API_KEY`` is read automatically by pydantic-settings
+        (via the ``FB_REVIEW_`` env prefix) into ``self.anthropic_api_key``.
+        If that is empty, we fall back to the standard ``ANTHROPIC_API_KEY`` env var
+        so users with a global key don't need to duplicate it.
+        """
         import os
 
         return self.anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY", "")

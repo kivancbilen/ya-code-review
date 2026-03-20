@@ -253,6 +253,29 @@ def report_coverage_markdown(report: CoverageReport) -> str:
     return "\n".join(lines)
 
 
+def report_coverage_json(report: CoverageReport) -> str:
+    """Generate a JSON coverage report."""
+    data = {
+        "coverage_ratio": report.coverage_ratio,
+        "mappings": [
+            {
+                "symbol": m.symbol.name,
+                "file": m.symbol.file,
+                "line_start": m.symbol.line_start,
+                "line_end": m.symbol.line_end,
+                "confidence": m.confidence,
+                "test_files": m.test_files,
+            }
+            for m in report.mappings
+        ],
+        "uncovered_symbols": [
+            {"name": s.name, "file": s.file, "line_start": s.line_start}
+            for s in report.uncovered_symbols
+        ],
+    }
+    return json.dumps(data, indent=2)
+
+
 def report_json(result: ReviewResult) -> str:
     """Generate a JSON report of the review results."""
     data = {

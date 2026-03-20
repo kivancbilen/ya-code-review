@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from typing import Callable
 
@@ -19,6 +20,57 @@ from fb_review_agent.review.finding import (
     ReviewResult,
     ReviewSummary,
 )
+
+
+@dataclass
+class DiffContext:
+    """Metadata about the diff source, passed to the agent for Phase 0."""
+
+    source: str  # "git", "github_pr", "everest_sandbox", "everest_ev_cli"
+    revision_range: str = ""
+    pr_number: int | None = None
+    pr_title: str = ""
+    pr_base_branch: str = ""
+    pr_head_branch: str = ""
+    sandbox_id: int | None = None
+    sandbox_root: str = ""
+
+    def format_for_template(self) -> str:
+        """Render context as markdown for injection into the prompt."""
+        if self.source == "git":
+            return (
+                f"## Diff Source\n\n"
+                f"- **Source:** Git diff\n"
+                f"- **Revision range:** `{self.revision_range}`\n\n"
+                f"Use `git_log {self.revision_range}` to read commit messages for Phase 0."
+            )
+        elif self.source == "github_pr":
+            lines = [
+                f"## Diff Source\n\n",
+                f"- **Source:** GitHub PR #{self.pr_number}\n",
+                f"- **Title:** {self.pr_title}\n" if self.pr_title else "",
+                f"- **Branches:** `{self.pr_base_branch}` \u2190 `{self.pr_head_branch}`\n",
+                f"\nUse `git_log {self.pr_head_branch}` or `git_log {self.pr_base_branch}..{self.pr_head_branch}` to read commit messages for Phase 0.",
+            ]
+            return "".join(lines)
+        elif self.source == "everest_sandbox":
+            return (
+                f"## Diff Source\n\n"
+                f"- **Source:** Everest sandbox #{self.sandbox_id}\n\n"
+                f"This is an Everest sandbox diff \u2014 there is no git history for this change. "
+                f"For Phase 0, infer intent from the shape of the change (files touched, "
+                f"symbols added/removed, naming patterns) rather than commit messages."
+            )
+        elif self.source == "everest_ev_cli":
+            return (
+                f"## Diff Source\n\n"
+                f"- **Source:** Local Everest sandbox (ev-cli)\n"
+                f"- **Sandbox root:** `{self.sandbox_root}`\n\n"
+                f"This is a local Everest sandbox diff. For Phase 0, infer intent from "
+                f"the shape of the change rather than commit messages. You can use "
+                f"`list_files` and `read_file` to explore the sandbox."
+            )
+        return ""
 
 
 console = Console(stderr=True)
@@ -86,6 +138,11 @@ def _reconstruct_file_diff(f: FileDiff) -> str:
         lines.append("deleted file mode 100644")
         lines.append(f"--- a/{f.source_file}")
         lines.append("+++ /dev/null")
+    elif f.is_rename:
+        lines.append(f"rename from {f.source_file}")
+        lines.append(f"rename to {f.target_file}")
+        lines.append(f"--- a/{f.source_file}")
+        lines.append(f"+++ b/{f.target_file}")
     else:
         lines.append(f"--- a/{f.source_file}")
         lines.append(f"+++ b/{f.target_file}")
@@ -102,7 +159,6 @@ def _truncate_file_diff(f: FileDiff, max_chars: int) -> FileDiff:
 
     Keeps as many complete hunks as possible, then truncates the last one if needed.
     """
-    from copy import deepcopy
     from fb_review_agent.review.diff_parser import DiffHunk
 
     # Header size (diff --git, ---, +++ lines)
@@ -132,9 +188,16 @@ def _truncate_file_diff(f: FileDiff, max_chars: int) -> FileDiff:
                 ))
             break
 
-    truncated = deepcopy(f)
-    truncated.hunks = kept_hunks
-    return truncated
+    return FileDiff(
+        source_file=f.source_file,
+        target_file=f.target_file,
+        is_new=f.is_new,
+        is_deleted=f.is_deleted,
+        is_rename=f.is_rename,
+        hunks=kept_hunks,
+        added_lines=f.added_lines,
+        removed_lines=f.removed_lines,
+    )
 
 
 def _chunk_files(files: list[FileDiff], max_chars: int) -> list[list[FileDiff]]:
@@ -220,12 +283,15 @@ def _pick_best(a: Finding, b: Finding) -> Finding:
     winner = a if a_score <= b_score else b
     loser = b if winner is a else a
 
-    # Merge references from the loser into the winner
+    # Merge references from the loser into the winner (without mutating the original list)
     existing_snippets = {r.snippet.strip() for r in winner.references if r.snippet}
+    extra_refs = []
     for ref in loser.references:
         if ref.snippet.strip() not in existing_snippets:
-            winner.references.append(ref)
+            extra_refs.append(ref)
             existing_snippets.add(ref.snippet.strip())
+    if extra_refs:
+        winner.references = list(winner.references) + extra_refs
 
     return winner
 
@@ -334,6 +400,7 @@ def _run_single_pass(
     on_tool_call: Callable[[str, dict], None] | None = None,
     known_patterns: str = "",
     pass_focus: str = "",
+    diff_context_text: str = "",
 ) -> ReviewResult:
     """Run a single review pass at a given chunk size."""
     chunks = _chunk_files(files, chunk_chars)
@@ -343,6 +410,7 @@ def _run_single_pass(
         return _review_chunk(
             chunks[0], diff_text, template, system_prompt, config, repo_root,
             on_tool_call, known_patterns=known_patterns, pass_context=pass_focus,
+            diff_context=diff_context_text,
         )
 
     use_parallel = config.parallel_chunks and len(chunks) > 1
@@ -350,12 +418,12 @@ def _run_single_pass(
     if use_parallel:
         return _run_chunks_parallel(
             chunks, pass_name, template, system_prompt, config, repo_root,
-            on_tool_call, known_patterns, pass_focus,
+            on_tool_call, known_patterns, pass_focus, diff_context_text,
         )
     else:
         return _run_chunks_sequential(
             chunks, pass_name, template, system_prompt, config, repo_root,
-            on_tool_call, known_patterns, pass_focus,
+            on_tool_call, known_patterns, pass_focus, diff_context_text,
         )
 
 
@@ -369,6 +437,7 @@ def _run_chunks_parallel(
     on_tool_call: Callable[[str, dict], None] | None = None,
     known_patterns: str = "",
     pass_focus: str = "",
+    diff_context_text: str = "",
 ) -> ReviewResult:
     """Run chunks concurrently using a thread pool."""
     num_chunks = len(chunks)
@@ -390,7 +459,11 @@ def _run_chunks_parallel(
             future = executor.submit(
                 _review_chunk,
                 chunk, chunk_diff, template, system_prompt, config, repo_root,
-                on_tool_call, known_patterns, pass_focus, "",  # no prior_findings in parallel
+                on_tool_call,
+                known_patterns=known_patterns,
+                pass_context=pass_focus,
+                prior_findings="",  # no cross-chunk context in parallel
+                diff_context=diff_context_text,
             )
             future_to_idx[future] = i
 
@@ -419,6 +492,7 @@ def _run_chunks_sequential(
     on_tool_call: Callable[[str, dict], None] | None = None,
     known_patterns: str = "",
     pass_focus: str = "",
+    diff_context_text: str = "",
 ) -> ReviewResult:
     """Run chunks sequentially with cross-chunk context passing."""
     num_chunks = len(chunks)
@@ -435,6 +509,7 @@ def _run_chunks_sequential(
             chunk, chunk_diff, template, system_prompt, config, repo_root,
             on_tool_call, known_patterns=known_patterns, pass_context=pass_focus,
             prior_findings=accumulated_findings_summary,
+            diff_context=diff_context_text,
         )
         results.append(result)
 
@@ -463,6 +538,7 @@ def review_diff(
     config: Config,
     repo_root: str,
     on_tool_call: Callable[[str, dict], None] | None = None,
+    diff_context: DiffContext | None = None,
 ) -> ReviewResult:
     """Run a multi-pass ensemble review at 3 chunk granularities.
 
@@ -488,10 +564,11 @@ def review_diff(
             console.print(f"[dim]Found {len(relevant_patterns)} known patterns for changed files[/dim]")
             known_patterns_text = format_patterns_for_template(relevant_patterns)
             # Record hits
-            for p in relevant_patterns:
-                store.record_hit(p.id)
+            store.record_hits([p.id for p in relevant_patterns])
     except Exception:
         pass  # Memory is optional; don't fail the review
+
+    context_text = diff_context.format_for_template() if diff_context else ""
 
     template = CodeReviewTemplate()
     system_prompt = template.build_system_prompt()
@@ -517,6 +594,7 @@ def review_diff(
             template, system_prompt, config, repo_root, on_tool_call,
             known_patterns=known_patterns_text,
             pass_focus=passes_to_run[0].get("focus", ""),
+            diff_context_text=context_text,
         )
         return _maybe_calibrate(result, diff_text, config, repo_root)
 
@@ -532,6 +610,7 @@ def review_diff(
             template, system_prompt, config, repo_root, on_tool_call,
             known_patterns=known_patterns_text,
             pass_focus=pc.get("focus", ""),
+            diff_context_text=context_text,
         )
         pass_results.append(result)
         pass_labels.append(pc["label"])
@@ -564,6 +643,7 @@ def _review_chunk(
     known_patterns: str = "",
     pass_context: str = "",
     prior_findings: str = "",
+    diff_context: str = "",
 ) -> ReviewResult:
     """Review a single chunk of files."""
     # Truncate diff if the user message would exceed the API limit
@@ -574,6 +654,7 @@ def _review_chunk(
     user_message = template.build_user_message(
         diff=diff_text,
         known_patterns=known_patterns,
+        diff_context=diff_context,
         pass_context=pass_context,
         prior_findings=prior_findings,
     )

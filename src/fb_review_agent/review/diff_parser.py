@@ -72,7 +72,7 @@ class ParsedDiff:
         return "\n".join(lines)
 
 
-def _parse_individual_files(diff_text: str):
+def _parse_individual_files(diff_text: str) -> list | None:
     """Parse each file diff individually, skipping files that fail.
 
     Returns a flat list of PatchedFile objects, or None if nothing parsed.

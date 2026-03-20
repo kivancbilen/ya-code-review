@@ -194,6 +194,16 @@ def analyze_coverage(
             symbols = _extract_symbols_from_hunk(f.path, hunk.content, hunk.target_start)
             all_symbols.extend(symbols)
 
+    # Deduplicate symbols across hunks (same file + name)
+    seen_symbols: set[tuple[str, str]] = set()
+    unique_symbols: list[ChangedSymbol] = []
+    for sym in all_symbols:
+        key = (sym.file, sym.name)
+        if key not in seen_symbols:
+            seen_symbols.add(key)
+            unique_symbols.append(sym)
+    all_symbols = unique_symbols
+
     if not all_symbols:
         return CoverageReport()
 

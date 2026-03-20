@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 
 
-# Rough token estimates (conservative — 1 token ≈ 4 chars)
+# Rough token estimates (~3.3 chars per token for mixed code/prose)
 def _estimate_tokens(text: str) -> int:
-    return len(text) // 4 + 1
+    return int(len(text) / 3.3) + 1
 
 
 def _message_tokens(msg: dict) -> int:

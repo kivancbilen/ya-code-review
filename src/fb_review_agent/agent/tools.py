@@ -188,13 +188,20 @@ TOOL_DEFINITIONS = [
 
 
 def _resolve_path(path: str | None, repo_root: str) -> str:
-    """Resolve a path relative to the repo root."""
+    """Resolve a path relative to the repo root.
+
+    Raises ValueError if the resolved path escapes the repo root.
+    """
     if not path:
         return repo_root
     p = Path(path)
-    if p.is_absolute():
-        return str(p)
-    return str(Path(repo_root) / p)
+    if not p.is_absolute():
+        p = Path(repo_root) / p
+    resolved = p.resolve()
+    root_resolved = Path(repo_root).resolve()
+    if not (resolved == root_resolved or str(resolved).startswith(str(root_resolved) + os.sep)):
+        raise ValueError(f"Path escapes repo root: {path}")
+    return str(resolved)
 
 
 def _run_git(args: list[str], cwd: str) -> str:
@@ -261,12 +268,12 @@ def _tool_read_file(input: dict, repo_root: str) -> str:
 def _is_git_repo(path: str) -> bool:
     """Check if a path is inside a git repository."""
     try:
-        subprocess.run(
+        result = subprocess.run(
             ["git", "rev-parse", "--git-dir"],
             cwd=path if os.path.isdir(path) else os.path.dirname(path) or ".",
             capture_output=True, timeout=5,
         )
-        return True
+        return result.returncode == 0
     except Exception:
         return False
 
@@ -328,7 +335,7 @@ def _tool_list_files(input: dict, repo_root: str) -> str:
             ))
         else:
             entries = sorted(
-                f"{'/' if e.is_dir() else ''}{e.name}" for e in p.iterdir()
+                f"{e.name}{'/' if e.is_dir() else ''}" for e in p.iterdir()
                 if not e.name.startswith(".")
             )
 

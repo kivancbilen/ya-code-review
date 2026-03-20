@@ -12,7 +12,7 @@ from rich.console import Console
 from fb_review_agent.config import Config
 from fb_review_agent.integrations import everest, git, github
 from fb_review_agent.review.finding import ReviewResult
-from fb_review_agent.review.orchestrator import review_diff
+from fb_review_agent.review.orchestrator import DiffContext, review_diff
 from fb_review_agent.review.reporter import report_json, report_markdown, report_terminal
 
 
@@ -54,7 +54,7 @@ def _run_coverage_if_requested(coverage: bool, diff_text: str, repo_root: str, o
 
     from fb_review_agent.coverage.analyzer import analyze_coverage
     from fb_review_agent.review.diff_parser import parse_diff
-    from fb_review_agent.review.reporter import report_coverage_markdown, report_coverage_terminal
+    from fb_review_agent.review.reporter import report_coverage_json, report_coverage_markdown, report_coverage_terminal
 
     parsed = parse_diff(diff_text)
     if not parsed.files:
@@ -68,25 +68,7 @@ def _run_coverage_if_requested(coverage: bool, diff_text: str, repo_root: str, o
     elif output_format == "markdown":
         click.echo(report_coverage_markdown(report))
     elif output_format == "json":
-        data = {
-            "coverage_ratio": report.coverage_ratio,
-            "mappings": [
-                {
-                    "symbol": m.symbol.name,
-                    "file": m.symbol.file,
-                    "line_start": m.symbol.line_start,
-                    "line_end": m.symbol.line_end,
-                    "confidence": m.confidence,
-                    "test_files": m.test_files,
-                }
-                for m in report.mappings
-            ],
-            "uncovered_symbols": [
-                {"name": s.name, "file": s.file, "line_start": s.line_start}
-                for s in report.uncovered_symbols
-            ],
-        }
-        click.echo(json.dumps(data, indent=2))
+        click.echo(report_coverage_json(report))
 
 
 @click.group()
@@ -104,7 +86,7 @@ def cli(ctx: click.Context, model: str | None, max_turns: int | None, provider: 
         config.model = model
         if config.provider == "ollama":
             config.ollama_model = model
-    if max_turns:
+    if max_turns is not None:
         config.max_turns = max_turns
     if sequential:
         config.parallel_chunks = False
@@ -145,11 +127,13 @@ def review(diff_ref: str, output_format: str, verbose: bool, repo: str, coverage
         console.print("[yellow]No changes found in the specified range.[/yellow]")
         sys.exit(0)
 
+    diff_context = DiffContext(source="git", revision_range=diff_ref)
     result = review_diff(
         diff_text=diff_text,
         config=config,
         repo_root=repo_root,
         on_tool_call=_tool_call_callback,
+        diff_context=diff_context,
     )
     _output_result(result, output_format, verbose)
     _run_coverage_if_requested(coverage, diff_text, repo_root, output_format)
@@ -195,11 +179,19 @@ def pr(pr_number: int, comment: bool, output_format: str, verbose: bool, repo: s
         console.print("[yellow]PR has no changes.[/yellow]")
         sys.exit(0)
 
+    diff_context = DiffContext(
+        source="github_pr",
+        pr_number=pr_number,
+        pr_title=pr_info["title"],
+        pr_base_branch=pr_info["baseRefName"],
+        pr_head_branch=pr_info["headRefName"],
+    )
     result = review_diff(
         diff_text=diff_text,
         config=config,
         repo_root=repo_root,
         on_tool_call=_tool_call_callback,
+        diff_context=diff_context,
     )
     _output_result(result, output_format, verbose)
     _run_coverage_if_requested(coverage, diff_text, repo_root, output_format)
@@ -250,11 +242,13 @@ def sandbox(sandbox_id: int, output_format: str, verbose: bool, repo: str, cover
         except git.GitError:
             pass
 
+    diff_context = DiffContext(source="everest_sandbox", sandbox_id=sandbox_id)
     result = review_diff(
         diff_text=diff_text,
         config=config,
         repo_root=repo_root,
         on_tool_call=_tool_call_callback,
+        diff_context=diff_context,
     )
     _output_result(result, output_format, verbose)
     _run_coverage_if_requested(coverage, diff_text, repo_root, output_format)
@@ -294,11 +288,13 @@ def ev_diff(output_format: str, verbose: bool, sandbox: str, coverage: bool) -> 
         console.print("[yellow]No changes found in the sandbox.[/yellow]")
         sys.exit(0)
 
+    diff_context = DiffContext(source="everest_ev_cli", sandbox_root=sandbox_root)
     result = review_diff(
         diff_text=diff_text,
         config=config,
         repo_root=sandbox_root,
         on_tool_call=_tool_call_callback,
+        diff_context=diff_context,
     )
     _output_result(result, output_format, verbose)
     _run_coverage_if_requested(coverage, diff_text, sandbox_root, output_format)
@@ -317,7 +313,7 @@ def coverage(diff_ref: str, output_format: str, repo: str) -> None:
     """
     from fb_review_agent.coverage.analyzer import analyze_coverage
     from fb_review_agent.review.diff_parser import parse_diff
-    from fb_review_agent.review.reporter import report_coverage_markdown, report_coverage_terminal
+    from fb_review_agent.review.reporter import report_coverage_json, report_coverage_markdown, report_coverage_terminal
 
     if not git.is_git_repo(repo):
         console.print("[red]Error:[/red] Not a git repository.")
@@ -346,25 +342,7 @@ def coverage(diff_ref: str, output_format: str, repo: str) -> None:
     elif output_format == "markdown":
         click.echo(report_coverage_markdown(report))
     elif output_format == "json":
-        data = {
-            "coverage_ratio": report.coverage_ratio,
-            "mappings": [
-                {
-                    "symbol": m.symbol.name,
-                    "file": m.symbol.file,
-                    "line_start": m.symbol.line_start,
-                    "line_end": m.symbol.line_end,
-                    "confidence": m.confidence,
-                    "test_files": m.test_files,
-                }
-                for m in report.mappings
-            ],
-            "uncovered_symbols": [
-                {"name": s.name, "file": s.file, "line_start": s.line_start}
-                for s in report.uncovered_symbols
-            ],
-        }
-        click.echo(json.dumps(data, indent=2))
+        click.echo(report_coverage_json(report))
 
 
 # --- F3: Memory command group ---

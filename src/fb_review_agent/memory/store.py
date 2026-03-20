@@ -57,7 +57,8 @@ class PatternStore:
     def _next_id(self) -> str:
         if not self._patterns:
             return "P001"
-        max_num = max(int(p.id[1:]) for p in self._patterns if p.id.startswith("P") and p.id[1:].isdigit())
+        nums = [int(p.id[1:]) for p in self._patterns if p.id.startswith("P") and p.id[1:].isdigit()]
+        max_num = max(nums, default=0)
         return f"P{max_num + 1:03d}"
 
     def add(self, pattern: KnownPattern) -> None:
@@ -97,6 +98,17 @@ class PatternStore:
                 p.hit_count += 1
                 self._save()
                 return
+
+    def record_hits(self, pattern_ids: list[str]) -> None:
+        """Increment hit_count for multiple patterns and save once."""
+        ids = set(pattern_ids)
+        changed = False
+        for p in self._patterns:
+            if p.id in ids:
+                p.hit_count += 1
+                changed = True
+        if changed:
+            self._save()
 
     def export_json(self) -> str:
         return json.dumps({"patterns": [asdict(p) for p in self._patterns]}, indent=2)

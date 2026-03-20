@@ -101,8 +101,4 @@ def run_agent_loop(
 
         history.add({"role": "user", "content": tool_results})
 
-        # If stop_reason is end_turn with text, we're done
-        if response.stop_reason == "end_turn" and text_parts and not tool_uses:
-            return "\n".join(text_parts)
-
     return "\n".join(text_parts) if text_parts else "(agent reached max turns without final response)"
