@@ -8,7 +8,39 @@ You are reviewing the following code changes. Apply the 5-phase semi-formal reas
 
 {known_patterns}
 
+{diff_context}
+
+{pass_context}
+
+{prior_findings}
+
 ---
+
+## PHASE 0: INTENT VERIFICATION
+
+Before analyzing the code, understand _why_ this change was made.
+
+**Required actions:**
+
+- Read the **Diff Source** section above for context about this change
+- If a revision range is provided, use `git_log` on that range to read commit messages
+- If this is an Everest sandbox (no git history), infer intent from the change shape
+- If commit messages are unclear, examine the overall shape of the change (files touched, symbols added/removed) to infer intent
+
+Produce intent statements:
+
+```
+INTENT I1: <what the author is trying to accomplish>
+INTENT I2: <secondary goal, if any>
+```
+
+Then verify:
+
+- Does the actual implementation match the stated intent?
+- Are there changes that seem unrelated to the intent (scope creep, incidental cleanup)?
+- Flag any mismatch: `INTENT MISMATCH: I1 claims X but implementation does Y`
+
+The intent statements (I1, I2, ...) can be referenced in later phases as evidence.
 
 ## PHASE 1: CHANGE COMPREHENSION — Premises
 
@@ -21,6 +53,7 @@ PREMISE P2: [file:line] <another fact>
 ```
 
 **Required actions:**
+
 - `read_file` each changed file to understand full context (not just the diff)
 - For each changed function, read the surrounding class/module
 - Identify the purpose of each change
@@ -36,6 +69,7 @@ TRACE T2: ...
 ```
 
 **Required actions:**
+
 - `grep_search` for all callers of each changed function
 - `read_file` on key callers to understand how they use the changed code
 - Trace data flow through at least 2 levels of call depth
@@ -51,15 +85,24 @@ CLAIM C1: [severity: critical|high|medium|low] [confidence: high|medium|low]
   Based on: P1, P2, T1
   Evidence: <specific code references from tool outputs>
   Impact: <what could go wrong>
+  Direction: INTRODUCED | RESOLVED | MODIFIED
 ```
 
 **Categories to check:**
+
 - Correctness: logic errors, off-by-one, null/undefined handling, type mismatches
 - Concurrency: race conditions, deadlocks, shared state
 - Performance: N+1 queries, unbounded loops, missing pagination
 - Security: injection, auth bypass, data exposure
 - API contract: breaking changes, missing validation, inconsistent error handling
 - Edge cases: empty inputs, boundary values, error paths
+
+**Change direction check (required for every claim):**
+
+- Use `read_file_at_revision` or examine the diff's `-` lines to determine the _before_ state
+- If the issue exists in the OLD code (removed lines) and is being REMOVED by this change, the direction is RESOLVED — do not report it as a finding
+- If the issue exists only in the NEW code (added lines), the direction is INTRODUCED — this is a real concern
+- If the issue exists in both old and new code but is being MODIFIED, assess whether the modification makes it better or worse
 
 ## PHASE 4: ALTERNATIVE HYPOTHESIS CHECK — Falsification
 
@@ -70,15 +113,23 @@ CLAIM C1 — Falsification:
   Test coverage: <grep for tests covering this path>
   Defensive code: <any guards/checks already in place?>
   Pattern precedent: <is this pattern used successfully elsewhere?>
+  Type system guarantees: <does the type system prevent this? Check tsconfig strict, mypy config, type annotations>
+  Framework invariants: <does the framework (ORM, middleware, router) guarantee safety here?>
+  Runtime reachability: <can this code path actually be reached with the problematic input? Trace from entry points>
+  Change direction: <is this being introduced or resolved by the change?>
   Verdict: SUSTAINED | WEAKENED | REFUTED
   Updated confidence: high|medium|low
 ```
 
 **Required actions:**
+
 - `grep_search` for test files covering the changed code
 - `read_file` on relevant tests to check coverage
 - `grep_search` for similar patterns elsewhere in the codebase
 - Check if the concern is already mitigated
+- Check for type system configuration (tsconfig.json, mypy.ini, pyproject.toml) that may prevent the issue at compile time
+- Check for framework-level guarantees (validation middleware, ORM constraints, router guards) that prevent bad inputs from reaching the code
+- Trace from public entry points (API routes, CLI commands, event handlers) to confirm the problematic input can actually reach the affected code path
 
 ## PHASE 5: FINDINGS — Conclusions
 
@@ -130,4 +181,4 @@ For each surviving finding, produce:
 
 If no issues survive the falsification phase, report an empty findings list and explain why the changes look correct.
 
-**IMPORTANT:** Your response must end with the JSON block above (after ```json and before ```). All reasoning phases should appear before the JSON.
+**IMPORTANT:** Your response must end with the JSON block above, wrapped in a triple-backtick ```json code fence. All reasoning phases should appear before the JSON.

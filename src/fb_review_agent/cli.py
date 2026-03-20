@@ -12,7 +12,7 @@ from rich.console import Console
 from fb_review_agent.config import Config
 from fb_review_agent.integrations import everest, git, github
 from fb_review_agent.review.finding import ReviewResult
-from fb_review_agent.review.orchestrator import review_diff
+from fb_review_agent.review.orchestrator import DiffContext, review_diff
 from fb_review_agent.review.reporter import report_json, report_markdown, report_terminal
 
 
@@ -32,6 +32,8 @@ def _tool_call_callback(name: str, input: dict) -> None:
         detail = input.get("revision", "")
     elif name == "git_blame":
         detail = input.get("path", "")
+    elif name == "read_file_at_revision":
+        detail = f"{input.get('revision', '?')}:{input.get('path', '')}"
     console.print(f"  [dim]→ {name}({detail})[/dim]")
 
 
@@ -52,7 +54,7 @@ def _run_coverage_if_requested(coverage: bool, diff_text: str, repo_root: str, o
 
     from fb_review_agent.coverage.analyzer import analyze_coverage
     from fb_review_agent.review.diff_parser import parse_diff
-    from fb_review_agent.review.reporter import report_coverage_markdown, report_coverage_terminal
+    from fb_review_agent.review.reporter import report_coverage_json, report_coverage_markdown, report_coverage_terminal
 
     parsed = parse_diff(diff_text)
     if not parsed.files:
@@ -66,38 +68,28 @@ def _run_coverage_if_requested(coverage: bool, diff_text: str, repo_root: str, o
     elif output_format == "markdown":
         click.echo(report_coverage_markdown(report))
     elif output_format == "json":
-        data = {
-            "coverage_ratio": report.coverage_ratio,
-            "mappings": [
-                {
-                    "symbol": m.symbol.name,
-                    "file": m.symbol.file,
-                    "line_start": m.symbol.line_start,
-                    "line_end": m.symbol.line_end,
-                    "confidence": m.confidence,
-                    "test_files": m.test_files,
-                }
-                for m in report.mappings
-            ],
-            "uncovered_symbols": [
-                {"name": s.name, "file": s.file, "line_start": s.line_start}
-                for s in report.uncovered_symbols
-            ],
-        }
-        click.echo(json.dumps(data, indent=2))
+        click.echo(report_coverage_json(report))
 
 
 @click.group()
 @click.option("--model", default=None, help="Override model (default: claude-opus-4-6)")
 @click.option("--max-turns", default=None, type=int, help="Max agent turns (default: 40)")
+@click.option("--provider", default=None, type=click.Choice(["anthropic", "ollama"]), help="LLM provider (default: anthropic)")
+@click.option("--sequential", is_flag=True, help="Disable parallel chunk processing (enables cross-chunk context)")
 @click.pass_context
-def cli(ctx: click.Context, model: str | None, max_turns: int | None) -> None:
+def cli(ctx: click.Context, model: str | None, max_turns: int | None, provider: str | None, sequential: bool) -> None:
     """fb-review — Semi-formal reasoning code review agent."""
     config = Config()
+    if provider:
+        config.provider = provider
     if model:
         config.model = model
-    if max_turns:
+        if config.provider == "ollama":
+            config.ollama_model = model
+    if max_turns is not None:
         config.max_turns = max_turns
+    if sequential:
+        config.parallel_chunks = False
     ctx.ensure_object(dict)
     ctx.obj["config"] = config
 
@@ -123,7 +115,7 @@ def review(diff_ref: str, output_format: str, verbose: bool, repo: str, coverage
     repo_root = git.get_repo_root(repo)
 
     console.print(f"[bold]Reviewing diff: {diff_ref}[/bold]")
-    console.print(f"[dim]Model: {config.model} | Max turns: {config.max_turns}[/dim]\n")
+    console.print(f"[dim]Model: {config.effective_model} | Max turns: {config.max_turns}[/dim]\n")
 
     try:
         diff_text = git.get_diff(diff_ref, cwd=repo_root)
@@ -135,11 +127,13 @@ def review(diff_ref: str, output_format: str, verbose: bool, repo: str, coverage
         console.print("[yellow]No changes found in the specified range.[/yellow]")
         sys.exit(0)
 
+    diff_context = DiffContext(source="git", revision_range=diff_ref)
     result = review_diff(
         diff_text=diff_text,
         config=config,
         repo_root=repo_root,
         on_tool_call=_tool_call_callback,
+        diff_context=diff_context,
     )
     _output_result(result, output_format, verbose)
     _run_coverage_if_requested(coverage, diff_text, repo_root, output_format)
@@ -173,7 +167,7 @@ def pr(pr_number: int, comment: bool, output_format: str, verbose: bool, repo: s
 
     console.print(f"[bold]Reviewing PR #{pr_number}: {pr_info['title']}[/bold]")
     console.print(f"[dim]{pr_info['baseRefName']} ← {pr_info['headRefName']}[/dim]")
-    console.print(f"[dim]Model: {config.model} | Max turns: {config.max_turns}[/dim]\n")
+    console.print(f"[dim]Model: {config.effective_model} | Max turns: {config.max_turns}[/dim]\n")
 
     try:
         diff_text = github.get_pr_diff(pr_number, cwd=repo_root)
@@ -185,11 +179,19 @@ def pr(pr_number: int, comment: bool, output_format: str, verbose: bool, repo: s
         console.print("[yellow]PR has no changes.[/yellow]")
         sys.exit(0)
 
+    diff_context = DiffContext(
+        source="github_pr",
+        pr_number=pr_number,
+        pr_title=pr_info["title"],
+        pr_base_branch=pr_info["baseRefName"],
+        pr_head_branch=pr_info["headRefName"],
+    )
     result = review_diff(
         diff_text=diff_text,
         config=config,
         repo_root=repo_root,
         on_tool_call=_tool_call_callback,
+        diff_context=diff_context,
     )
     _output_result(result, output_format, verbose)
     _run_coverage_if_requested(coverage, diff_text, repo_root, output_format)
@@ -220,7 +222,7 @@ def sandbox(sandbox_id: int, output_format: str, verbose: bool, repo: str, cover
     config: Config = click.get_current_context().obj["config"]
 
     console.print(f"[bold]Reviewing Everest sandbox {sandbox_id}[/bold]")
-    console.print(f"[dim]Model: {config.model} | Max turns: {config.max_turns}[/dim]\n")
+    console.print(f"[dim]Model: {config.effective_model} | Max turns: {config.max_turns}[/dim]\n")
 
     console.print(f"[dim]Running evsts sandbox diff {sandbox_id}...[/dim]")
     try:
@@ -240,11 +242,13 @@ def sandbox(sandbox_id: int, output_format: str, verbose: bool, repo: str, cover
         except git.GitError:
             pass
 
+    diff_context = DiffContext(source="everest_sandbox", sandbox_id=sandbox_id)
     result = review_diff(
         diff_text=diff_text,
         config=config,
         repo_root=repo_root,
         on_tool_call=_tool_call_callback,
+        diff_context=diff_context,
     )
     _output_result(result, output_format, verbose)
     _run_coverage_if_requested(coverage, diff_text, repo_root, output_format)
@@ -271,7 +275,7 @@ def ev_diff(output_format: str, verbose: bool, sandbox: str, coverage: bool) -> 
 
     console.print(f"[bold]Reviewing Everest sandbox diff[/bold]")
     console.print(f"[dim]Sandbox: {sandbox_root}[/dim]")
-    console.print(f"[dim]Model: {config.model} | Max turns: {config.max_turns}[/dim]\n")
+    console.print(f"[dim]Model: {config.effective_model} | Max turns: {config.max_turns}[/dim]\n")
 
     console.print("[dim]Running ev-cli diff full...[/dim]")
     try:
@@ -284,11 +288,13 @@ def ev_diff(output_format: str, verbose: bool, sandbox: str, coverage: bool) -> 
         console.print("[yellow]No changes found in the sandbox.[/yellow]")
         sys.exit(0)
 
+    diff_context = DiffContext(source="everest_ev_cli", sandbox_root=sandbox_root)
     result = review_diff(
         diff_text=diff_text,
         config=config,
         repo_root=sandbox_root,
         on_tool_call=_tool_call_callback,
+        diff_context=diff_context,
     )
     _output_result(result, output_format, verbose)
     _run_coverage_if_requested(coverage, diff_text, sandbox_root, output_format)
@@ -307,7 +313,7 @@ def coverage(diff_ref: str, output_format: str, repo: str) -> None:
     """
     from fb_review_agent.coverage.analyzer import analyze_coverage
     from fb_review_agent.review.diff_parser import parse_diff
-    from fb_review_agent.review.reporter import report_coverage_markdown, report_coverage_terminal
+    from fb_review_agent.review.reporter import report_coverage_json, report_coverage_markdown, report_coverage_terminal
 
     if not git.is_git_repo(repo):
         console.print("[red]Error:[/red] Not a git repository.")
@@ -336,25 +342,7 @@ def coverage(diff_ref: str, output_format: str, repo: str) -> None:
     elif output_format == "markdown":
         click.echo(report_coverage_markdown(report))
     elif output_format == "json":
-        data = {
-            "coverage_ratio": report.coverage_ratio,
-            "mappings": [
-                {
-                    "symbol": m.symbol.name,
-                    "file": m.symbol.file,
-                    "line_start": m.symbol.line_start,
-                    "line_end": m.symbol.line_end,
-                    "confidence": m.confidence,
-                    "test_files": m.test_files,
-                }
-                for m in report.mappings
-            ],
-            "uncovered_symbols": [
-                {"name": s.name, "file": s.file, "line_start": s.line_start}
-                for s in report.uncovered_symbols
-            ],
-        }
-        click.echo(json.dumps(data, indent=2))
+        click.echo(report_coverage_json(report))
 
 
 # --- F3: Memory command group ---
@@ -503,7 +491,7 @@ def fault_localize(description: str, diff_ref: str | None, output_format: str, v
     console.print(f"[bold]Fault localization: {description[:80]}{'...' if len(description) > 80 else ''}[/bold]")
     if diff_ref:
         console.print(f"[dim]Limiting to changes in: {diff_ref}[/dim]")
-    console.print(f"[dim]Model: {config.model} | Max turns: {config.max_turns}[/dim]\n")
+    console.print(f"[dim]Model: {config.effective_model} | Max turns: {config.max_turns}[/dim]\n")
 
     result = run_fault_localization(
         bug_description=description,
@@ -679,7 +667,7 @@ def patch_equiv(
         console.print("[yellow]Patch B is empty.[/yellow]")
         sys.exit(1)
 
-    console.print(f"[dim]Model: {config.model} | Max turns: {config.max_turns}[/dim]\n")
+    console.print(f"[dim]Model: {config.effective_model} | Max turns: {config.max_turns}[/dim]\n")
 
     result = run_patch_equivalence(
         patch_a=patch_a_text,

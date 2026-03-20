@@ -17,6 +17,9 @@ dependencies = [
     "mcp>=1.0.0",
 ]
 
+[project.optional-dependencies]
+ollama = ["openai>=1.0"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/fb_review_agent"]
 
